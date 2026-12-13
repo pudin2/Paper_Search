@@ -30,6 +30,9 @@ class Paper:
     pdf_url: str | None = None
     keywords: list[str] = field(default_factory=list)
     relevance: float | None = None  # similitud coseno con el topic (ver ranking.py)
+    community: int | None = None    # subtema asignado por communities.py
+    openalex_id: str | None = None  # rellenados por citations.py
+    cited_by_count: int | None = None
 
 
 class ArxivRateLimited(RuntimeError):

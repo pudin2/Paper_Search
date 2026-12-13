@@ -128,29 +128,68 @@ def _evidence(M: np.ndarray, chunks_a: list[str], chunks_b: list[str], k: int = 
     return out
 
 
+def _candidate_pairs(
+    papers: list[Paper],
+    sims: np.ndarray,
+    mode: str,
+    k: int,
+    min_sim: float,
+    extra_neighbors: int,
+    sim_threshold: float,
+    band: float,
+) -> list[tuple[int, int]]:
+    """Pares "dudosos": se quedaron justo fuera del grafo por la similitud de abstracts.
+
+    knn: los `extra_neighbors` vecinos siguientes al k-ésimo de cada paper.
+    threshold: los pares con θ − band ≤ s < θ.
+    """
+    if mode == "threshold":
+        return [
+            (i, j) for i, j in combinations(range(len(papers)), 2)
+            if sim_threshold - band <= sims[i, j] < sim_threshold
+        ]
+    pairs = set()
+    for i in range(len(papers)):
+        order = [j for j in np.argsort(-sims[i]) if j != i]
+        for j in order[k : k + extra_neighbors]:
+            if sims[i, j] >= min_sim:
+                pairs.add((min(i, j), max(i, j)))
+    return sorted(pairs)
+
+
 def add_fulltext_relations(
     papers: list[Paper],
     sims: np.ndarray,
     relations: list[Relation],
+    concepts: dict[str, set[str]],
     model: SentenceTransformer,
-    sim_threshold: float,
-    band: float,
-    fulltext_threshold: float,
+    *,
+    mode: str = "knn",
+    k: int = 4,
+    min_sim: float = 0.25,
+    extra_neighbors: int = 2,
+    sim_threshold: float = 0.4,
+    band: float = 0.10,
+    fulltext_threshold: float = 0.40,
+    max_per_paper: int = 1,
 ) -> list[Relation]:
-    """Revisa con texto completo los pares con θ − band ≤ s < θ.
+    """Revisa con texto completo los pares dudosos no conectados (ver `_candidate_pairs`).
 
-    Si el par ya tenía arista (por keywords o autores), se le añade la similitud
-    de texto completo y la evidencia. Si no la tenía y Chamfer ≥ `fulltext_threshold`,
-    se crea una arista nueva. Devuelve la lista de relaciones actualizada.
+    Si Chamfer ≥ `fulltext_threshold` se crea una arista nueva, pero cada paper
+    gana como mucho `max_per_paper`
+    aristas así (las de mayor Chamfer): en un campo homogéneo casi todos los
+    pares superan el umbral y, sin tope, el texto completo vuelve a llenar el grafo.
+    Devuelve la lista de relaciones actualizada.
     """
+    by_pair = {frozenset((r.source, r.target)): r for r in relations}
     pairs = [
-        (i, j) for i, j in combinations(range(len(papers)), 2)
-        if sim_threshold - band <= sims[i, j] < sim_threshold
+        (i, j)
+        for i, j in _candidate_pairs(papers, sims, mode, k, min_sim, extra_neighbors, sim_threshold, band)
+        if frozenset((papers[i].id, papers[j].id)) not in by_pair  # ya conectados: nada que rescatar
     ]
     if not pairs:
         return relations
 
-    by_pair = {frozenset((r.source, r.target)): r for r in relations}
     needed = sorted({k for pair in pairs for k in pair})
     print(f"  {len(pairs)} pares dudosos; texto completo de {len(needed)} papers...")
 
@@ -162,25 +201,32 @@ def add_fulltext_relations(
             clouds[k] = (chunks, embed_chunks(chunks, model))
 
     result = list(relations)
+    accepted = []  # (score, i, j, M) de pares nuevos que superan el umbral
     for i, j in pairs:
         if i not in clouds or j not in clouds:
             continue
         a, b = papers[i], papers[j]
         score, M = chamfer(clouds[i][1], clouds[j][1])
-        existing = by_pair.get(frozenset((a.id, b.id)))
-        if existing is None and score < fulltext_threshold:
+        if score >= fulltext_threshold:
+            accepted.append((float(score), i, j, M))
+
+    gained = [0] * len(papers)
+    for score, i, j, M in sorted(accepted, key=lambda t: -t[0]):
+        if gained[i] >= max_per_paper or gained[j] >= max_per_paper:
             continue
-        rel = existing or Relation(
+        gained[i] += 1
+        gained[j] += 1
+        a, b = papers[i], papers[j]
+        result.append(Relation(
             source=a.id,
             target=b.id,
             similarity=float(sims[i, j]),
-            shared_keywords=[],
+            shared_keywords=sorted(concepts[a.id] & concepts[b.id]),
             shared_categories=sorted(set(a.categories) & set(b.categories)),
             shared_authors=[],
-        )
-        rel.fulltext_similarity = float(score)
-        rel.evidence = _evidence(M, clouds[i][0], clouds[j][0])
-        if existing is None:
-            rel.via_fulltext = True
-            result.append(rel)
+            fulltext_similarity=score,
+            evidence=_evidence(M, clouds[i][0], clouds[j][0]),
+            via_fulltext=True,
+        ))
+    print(f"  {len(accepted)} superan θ_full; se añaden {sum(gained) // 2} (máx. {max_per_paper} por paper)")
     return result

@@ -9,17 +9,20 @@ import re
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-CHUNK_TOKENS = 200  # holgura bajo el límite de 256 (incluye tokens especiales)
+CHUNK_MARGIN = 56  # holgura bajo el límite del modelo (tokens especiales, diferencias de tokenización)
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[])")
 
 
-def chunk_text(text: str, model: SentenceTransformer, max_tokens: int = CHUNK_TOKENS) -> list[str]:
+def chunk_text(text: str, model: SentenceTransformer, max_tokens: int | None = None) -> list[str]:
     """Agrupa frases consecutivas en fragmentos de como mucho `max_tokens` tokens.
 
-    Se corta por frases, no por tokens, para que cada fragmento sea legible:
-    se muestran como evidencia en el grafo.
+    Por defecto, el límite del modelo menos un margen (200 para all-MiniLM-L6-v2,
+    que ve 256). Se corta por frases, no por tokens, para que cada fragmento sea
+    legible: se muestran como evidencia en el grafo.
     """
+    max_tokens = max_tokens or max(64, model.max_seq_length - CHUNK_MARGIN)
+
     def n_tokens(s: str) -> int:
         return len(model.tokenizer(s, add_special_tokens=False)["input_ids"])
 

@@ -22,6 +22,9 @@ class Relation:
     fulltext_similarity: float | None = None
     evidence: list[dict] = field(default_factory=list)  # pasajes más parecidos {"a", "b", "similarity"}
     via_fulltext: bool = False  # la arista existe solo gracias al texto completo
+    # Rellenados por citations.py (OpenAlex).
+    citing: list[str] = field(default_factory=list)  # ids de los papers del par que citan al otro
+    coupling: int = 0                                # referencias que comparten ambos papers
 
 
 def similarity_matrix(papers: list[Paper], model: SentenceTransformer) -> np.ndarray:
@@ -57,18 +60,49 @@ def merge_keywords(papers: list[Paper], model: SentenceTransformer, threshold: f
     return {p.id: {canonical[kw] for kw in p.keywords} for p in papers}
 
 
+def knn_pairs(sims: np.ndarray, k: int, min_sim: float) -> set[tuple[int, int]]:
+    """Pares (i, j), i < j, tales que j está entre los k vecinos más cercanos de i o al revés.
+
+    Solo cuentan vecinos con similitud ≥ `min_sim`, para no unir papers que no
+    se parecen en absoluto cuando hay pocos.
+    """
+    pairs = set()
+    for i in range(len(sims)):
+        order = [j for j in np.argsort(-sims[i]) if j != i]
+        for j in order[:k]:
+            if sims[i, j] >= min_sim:
+                pairs.add((min(i, j), max(i, j)))
+    return pairs
+
+
 def compute_relations(
     papers: list[Paper],
     sims: np.ndarray,
     concepts: dict[str, set[str]],
+    mode: str = "knn",
+    k: int = 4,
+    min_sim: float = 0.25,
     sim_threshold: float = 0.4,
 ) -> list[Relation]:
     """Devuelve las relaciones relevantes entre cada par de papers.
 
-    Un par se considera relacionado si la similitud semántica de sus abstracts
-    (`sims`, de `similarity_matrix`) supera `sim_threshold` o si comparten
-    keywords o autores.
+    mode="knn": cada paper se une a sus `k` vecinos más parecidos (grafo k-NN).
+    La densidad deja de depender del tema: en un campo homogéneo casi todos los
+    pares superan un umbral fijo y el grafo se vuelve una maraña. Las keywords
+    compartidas no crean aristas (ya se ven como nodos keyword), solo las anotan.
+
+    mode="threshold": comportamiento original, arista si s ≥ `sim_threshold`
+    o si comparten keywords.
+
+    En ambos modos, compartir autores siempre crea arista.
     """
+    if mode == "knn":
+        linked = knn_pairs(sims, k, min_sim)
+    elif mode == "threshold":
+        linked = {(i, j) for i, j in combinations(range(len(papers)), 2) if sims[i, j] >= sim_threshold}
+    else:
+        raise ValueError(f"EDGE_MODE desconocido: {mode!r} (usa 'knn' o 'threshold')")
+
     relations = []
     for i, j in combinations(range(len(papers)), 2):
         a, b = papers[i], papers[j]
@@ -80,7 +114,8 @@ def compute_relations(
             shared_categories=sorted(set(a.categories) & set(b.categories)),
             shared_authors=_shared_authors(a.authors, b.authors),
         )
-        if rel.similarity >= sim_threshold or rel.shared_keywords or rel.shared_authors:
+        keyword_edge = mode == "threshold" and rel.shared_keywords
+        if (i, j) in linked or keyword_edge or rel.shared_authors:
             relations.append(rel)
     return relations
 
