@@ -1,0 +1,30 @@
+# Environment multiplataforma (Windows / Linux) para Motor_Busqueda.
+# Versiones fijadas a las del env `motor_busqueda` local (2026-12-14).
+#
+# Crear:      conda env create -f environment.yml
+# Actualizar: conda env update -f environment.yml --prune
+name: motor_busqueda
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  # Solo si vas a conectar Spyder a este env:
+  # - spyder-kernels=3.1
+  - pip:
+      - arxiv==4.0.1
+      - keybert==0.9.0
+      - spacy==3.8.16
+      - https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+      - sentence-transformers==6.2.0
+      - transformers==5.20.2
+      - torch==2.14.1
+      - scikit-learn==1.9.1
+      - scipy==1.18.1
+      - numpy==2.5.4
+      - networkx==3.7
+      - pyvis==0.3.2
+      - pypdf==6.21.4
+      - lxml==6.1.3
+      - requests==2.34.2
