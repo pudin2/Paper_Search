@@ -4,7 +4,9 @@ Edita los parámetros de la sección CONFIGURACIÓN y ejecuta el archivo
 (F5 en Spyder, o `python main.py`).
 """
 import json
+import time
 import webbrowser
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -73,62 +75,84 @@ def write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+@contextmanager
+def timed(phases: dict[str, float], name: str):
+    """Guarda en phases[name] los segundos que tarda el bloque `with`."""
+    t0 = time.perf_counter()
+    try:
+        yield
+    finally:
+        phases[name] = round(time.perf_counter() - t0, 2)
+
+
 def main() -> None:
     started = datetime.now().astimezone()
+    t_start = time.perf_counter()
+    phases: dict[str, float] = {}  # segundos por etapa, se guardan en run.json
     if CANDIDATE_POOL <= NUM_PAPERS:
         print(f"Aviso: CANDIDATE_POOL ({CANDIDATE_POOL}) <= NUM_PAPERS ({NUM_PAPERS}): la reordenación "
               f"semántica no descarta nada. Prueba con CANDIDATE_POOL = {3 * NUM_PAPERS}.")
 
     print(f"Buscando '{TOPIC}' en arXiv...")
-    try:
-        candidates = search_papers(TOPIC, max(CANDIDATE_POOL, NUM_PAPERS), use_cache=USE_CACHE)
-    except ArxivRateLimited as e:
-        print(e)
-        return
+    with timed(phases, "arxiv_search"):
+        try:
+            candidates = search_papers(TOPIC, max(CANDIDATE_POOL, NUM_PAPERS), use_cache=USE_CACHE)
+        except ArxivRateLimited as e:
+            print(e)
+            return
     if not candidates:
         print("No se encontraron artículos.")
         return
 
     print(f"Cargando modelo {MODEL_NAME}...")
-    model = SentenceTransformer(MODEL_NAME)
+    with timed(phases, "model_load"):
+        model = SentenceTransformer(MODEL_NAME)
 
     print(f"Reordenando {len(candidates)} candidatos por similitud con el tema...")
-    papers = rerank(candidates, model, TOPIC, NUM_PAPERS)
+    with timed(phases, "rerank"):
+        papers = rerank(candidates, model, TOPIC, NUM_PAPERS)
     for i, p in enumerate(papers, 1):
         print(f"  {i}. ({p.relevance:.2f}) [{p.id}] {p.title}")
 
     print("Extrayendo keywords...")
-    extract_keywords(papers, model, top_n=KEYWORDS_PER_PAPER)
-    concepts = merge_keywords(papers, model, threshold=KEYWORD_MERGE_THRESHOLD)
+    with timed(phases, "keywords"):
+        extract_keywords(papers, model, top_n=KEYWORDS_PER_PAPER)
+        concepts = merge_keywords(papers, model, threshold=KEYWORD_MERGE_THRESHOLD)
 
     print("Calculando relaciones...")
-    sims = similarity_matrix(papers, model)
-    relations = compute_relations(
-        papers, sims, concepts, mode=EDGE_MODE, k=K_NEIGHBORS, min_sim=MIN_SIMILARITY, sim_threshold=SIM_THRESHOLD
-    )
-    if USE_FULLTEXT:
-        relations = add_fulltext_relations(
-            papers, sims, relations, concepts, model,
-            mode=EDGE_MODE, k=K_NEIGHBORS, min_sim=MIN_SIMILARITY,
-            extra_neighbors=FULLTEXT_EXTRA_NEIGHBORS, sim_threshold=SIM_THRESHOLD, band=FULLTEXT_BAND,
-            fulltext_threshold=FULLTEXT_THRESHOLD, max_per_paper=FULLTEXT_MAX_PER_PAPER,
+    with timed(phases, "relations"):
+        sims = similarity_matrix(papers, model)
+        relations = compute_relations(
+            papers, sims, concepts, mode=EDGE_MODE, k=K_NEIGHBORS, min_sim=MIN_SIMILARITY,
+            sim_threshold=SIM_THRESHOLD,
         )
+    if USE_FULLTEXT:
+        with timed(phases, "fulltext"):
+            relations = add_fulltext_relations(
+                papers, sims, relations, concepts, model,
+                mode=EDGE_MODE, k=K_NEIGHBORS, min_sim=MIN_SIMILARITY,
+                extra_neighbors=FULLTEXT_EXTRA_NEIGHBORS, sim_threshold=SIM_THRESHOLD, band=FULLTEXT_BAND,
+                fulltext_threshold=FULLTEXT_THRESHOLD, max_per_paper=FULLTEXT_MAX_PER_PAPER,
+            )
     evaluation = None
     if USE_CITATIONS:
         print("Consultando citas en OpenAlex...")
-        try:
-            info = fetch_citations(papers, api_key=OPENALEX_API_KEY)
-        except requests.RequestException as e:
-            print(f"  OpenAlex no respondió ({e}); se sigue sin citas.")
-        else:
-            cites, coupling, has_refs = citation_matrices(papers, info)
-            relations = add_citation_relations(papers, relations, sims, concepts, cites, coupling)
-            print(f"  {sum(has_refs)}/{len(papers)} papers con referencias; "
-                  f"{sum(map(sum, cites))} citas dentro del conjunto")
-            if EVALUATE:
-                print("Evaluando la similitud contra las citas...")
+        with timed(phases, "citations"):
+            try:
+                info = fetch_citations(papers, api_key=OPENALEX_API_KEY)
+            except requests.RequestException as e:
+                print(f"  OpenAlex no respondió ({e}); se sigue sin citas.")
+                info = None
+            if info is not None:
+                cites, coupling, has_refs = citation_matrices(papers, info)
+                relations = add_citation_relations(papers, relations, sims, concepts, cites, coupling)
+                print(f"  {sum(has_refs)}/{len(papers)} papers con referencias; "
+                      f"{sum(map(sum, cites))} citas dentro del conjunto")
+        if info is not None and EVALUATE:
+            print("Evaluando la similitud contra las citas...")
+            with timed(phases, "evaluation"):
                 evaluation = evaluate(papers, sims, relations, cites, coupling, has_refs)
-                print("\n".join(summary_lines(evaluation)))
+            print("\n".join(summary_lines(evaluation)))
 
     n = len(papers)
     density = len(relations) / (n * (n - 1) / 2) if n > 1 else 0.0
@@ -136,7 +160,8 @@ def main() -> None:
           f"{sum(r.via_fulltext for r in relations)} por texto completo")
 
     print("Detectando comunidades...")
-    communities, q = detect_communities(papers, relations, concepts, resolution=COMMUNITY_RESOLUTION)
+    with timed(phases, "communities"):
+        communities, q = detect_communities(papers, relations, concepts, resolution=COMMUNITY_RESOLUTION)
     for c in communities:
         if len(c.members) > 1:
             print(f"  C{c.index + 1} ({len(c.members)} papers): {', '.join(c.label) or '-'}")
@@ -148,11 +173,14 @@ def main() -> None:
     run_dir = OUTPUT_DIR / f"{slugify(TOPIC)}_{started:%Y%m%d-%H%M%S}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    G, legend = build_graph(
-        papers, relations, concepts, communities,
-        color_by=COLOR_BY, show_keywords=SHOW_KEYWORDS, max_keyword_nodes=MAX_KEYWORD_NODES,
-    )
-    html_path = export_html(G, run_dir / "grafo.html", heading=f"arXiv: {TOPIC}", legend=legend)
+    with timed(phases, "graph_export"):
+        G, legend = build_graph(
+            papers, relations, concepts, communities,
+            color_by=COLOR_BY, show_keywords=SHOW_KEYWORDS, max_keyword_nodes=MAX_KEYWORD_NODES,
+        )
+        html_path = export_html(G, run_dir / "grafo.html", heading=f"arXiv: {TOPIC}", legend=legend)
+
+    total_seconds = round(time.perf_counter() - t_start, 2)
 
     run = {
         "topic": TOPIC,
@@ -186,6 +214,13 @@ def main() -> None:
             "communities": sum(len(c.members) > 1 for c in communities),
             "modularity": round(q, 3),
         },
+        # Con caché (arXiv, texto completo, OpenAlex) una ejecución es mucho más rápida;
+        # la primera vez en una máquina, model_load incluye la descarga del modelo.
+        "timing": {
+            "total_seconds": total_seconds,
+            "use_cache": USE_CACHE,
+            "phases_seconds": phases,
+        },
     }
     write_json(run_dir / "run.json", run)
     write_json(run_dir / "papers.json", [asdict(p) for p in papers])
@@ -196,6 +231,9 @@ def main() -> None:
         write_json(run_dir / "evaluation.json", evaluation)
         files += ", evaluation.json"
 
+    print(f"\nTiempo total: {total_seconds:.1f} s")
+    for name, secs in phases.items():
+        print(f"  {name:<13} {secs:>8.2f} s")
     print(f"\nResultados en: {run_dir}\n  {files}")
     if OPEN_BROWSER:
         webbrowser.open(html_path.as_uri())
