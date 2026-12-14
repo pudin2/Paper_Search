@@ -14,7 +14,9 @@ from pathlib import Path
 import lxml.html
 import numpy as np
 import requests
+from lxml import etree
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from sentence_transformers import SentenceTransformer
 
 from .embedding import chunk_text, embed_chunks
@@ -49,9 +51,14 @@ def _get(url: str) -> requests.Response:
 
 def _from_html(paper_id: str) -> str | None:
     resp = _get(f"https://arxiv.org/html/{paper_id}")
-    if resp.status_code != 200:
+    # arXiv a veces responde 200 con el cuerpo vacío o truncado: se trata como
+    # "sin HTML" y se pasa al PDF.
+    if resp.status_code != 200 or not resp.content.strip():
         return None
-    root = lxml.html.fromstring(resp.content)
+    try:
+        root = lxml.html.fromstring(resp.content)
+    except etree.ParserError:
+        return None
     docs = root.find_class("ltx_document")
     if not docs:
         return None
@@ -73,8 +80,12 @@ def _from_pdf(pdf_url: str | None) -> str | None:
     resp = _get(pdf_url)
     if resp.status_code != 200:
         return None
-    reader = PdfReader(io.BytesIO(resp.content))
-    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    try:
+        reader = PdfReader(io.BytesIO(resp.content))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except PdfReadError:
+        return None  # PDF corrupto o truncado
+
     matches = list(_PDF_REFERENCES.finditer(text))
     if matches:
         text = text[: matches[-1].start()]
