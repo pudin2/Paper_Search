@@ -4,7 +4,7 @@ save_data_on_exit = True
 save_history = True
 save_non_project_files = False
 project_type = 'empty-project-type'
-recent_files = ['requirements.txt', '.gitignore', 'main.py']
+recent_files = ['main.py', 'output\\antifragility_in_oscillators_20261103-122250\\papers.json', 'output\\antifragility_in_oscillators_20261103-122250\\relations.json', 'output\\antifragility_in_oscillators_20261103-122250\\run.json', 'output\\antifragility_in_oscillators_20261103-121027\\papers.json', 'output\\antifragility_in_oscillators_20261103-121027\\relations.json', 'output\\antifragility_in_oscillators_20261103-121027\\run.json', 'src\\fetcher.py', 'src\\fulltext.py', 'output\\stochastic_inference_20261109-074035\\papers.json', 'output\\stochastic_inference_20261109-074035\\relations.json']
 
 [main]
 version = 0.2.0
