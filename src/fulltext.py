@@ -16,7 +16,7 @@ import numpy as np
 import requests
 from lxml import etree
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import PyPdfError
 from sentence_transformers import SentenceTransformer
 
 from .embedding import chunk_text, embed_chunks
@@ -82,9 +82,18 @@ def _from_pdf(pdf_url: str | None) -> str | None:
         return None
     try:
         reader = PdfReader(io.BytesIO(resp.content))
-        text = "\n".join(page.extract_text() or "" for page in reader.pages)
-    except PdfReadError:
+        pages = list(reader.pages)
+    except PyPdfError:
         return None  # PDF corrupto o truncado
+    texts = []
+    for page in pages:
+        # Una página rara (figura enorme que supera los límites de pypdf, objetos
+        # mal formados...) no debe tumbar la ejecución: se salta y se sigue.
+        try:
+            texts.append(page.extract_text() or "")
+        except Exception:
+            continue
+    text = "\n".join(texts)
 
     matches = list(_PDF_REFERENCES.finditer(text))
     if matches:
