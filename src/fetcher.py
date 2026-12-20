@@ -11,6 +11,10 @@ from .text import slugify
 CACHE_DIR = Path(__file__).resolve().parent.parent / "cache"
 # Subir al cambiar los campos que se guardan de arXiv: invalida la caché anterior.
 CACHE_VERSION = 2
+# arXiv responde HTTP 500 si se piden demasiados resultados en una sola petición
+# (su límite documentado es 2000 por página y 30 000 por consulta): se pagina.
+PAGE_SIZE = 1000
+MAX_TOTAL_RESULTS = 30_000
 
 
 @dataclass
@@ -46,6 +50,8 @@ def search_papers(topic: str, max_results: int = 5, use_cache: bool = True) -> l
     que limita a 1 petición cada 3 segundos y bloquea temporalmente (HTTP 429)
     a quien se pasa.
     """
+    if max_results > MAX_TOTAL_RESULTS:
+        raise ValueError(f"arXiv no devuelve más de {MAX_TOTAL_RESULTS} resultados por consulta (pediste {max_results}).")
     cache_file = CACHE_DIR / f"{slugify(topic)}_{max_results}_v{CACHE_VERSION}.json"
     if use_cache and cache_file.exists():
         return [Paper(**d) for d in json.loads(cache_file.read_text(encoding="utf-8"))]
@@ -57,6 +63,11 @@ def search_papers(topic: str, max_results: int = 5, use_cache: bool = True) -> l
             raise ArxivRateLimited(
                 f"arXiv está limitando las peticiones (HTTP {e.status}). Espera unos minutos y vuelve a intentarlo."
             ) from e
+        if e.status >= 500:
+            raise ArxivRateLimited(
+                f"arXiv tuvo un error interno (HTTP {e.status}). Suele ser pasajero: espera unos minutos "
+                f"y vuelve a intentarlo."
+            ) from e
         raise
 
     CACHE_DIR.mkdir(exist_ok=True)
@@ -66,7 +77,7 @@ def search_papers(topic: str, max_results: int = 5, use_cache: bool = True) -> l
 
 def _fetch(topic: str, max_results: int) -> list[Paper]:
     # Un solo reintento: reintentar contra un 429 solo alarga el bloqueo.
-    client = arxiv.Client(page_size=max_results, delay_seconds=3, num_retries=1)
+    client = arxiv.Client(page_size=min(max_results, PAGE_SIZE), delay_seconds=3, num_retries=1)
     search = arxiv.Search(
         query=topic,
         max_results=max_results,
