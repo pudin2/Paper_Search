@@ -118,9 +118,21 @@ def fetch_fulltext(paper: Paper) -> str | None:
         print(f"    no se pudo descargar {paper.id}: {e}")
         return None  # error de red: no se cachea, se reintentará en la próxima ejecución
 
+    if text:
+        text = _fix_surrogates(text) or None
     FULLTEXT_DIR.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(text or "", encoding="utf-8")
     return text
+
+
+def _fix_surrogates(text: str) -> str:
+    """Repara caracteres partidos en dos mitades (surrogates) que a veces deja pypdf.
+
+    Ocurre con letras matemáticas como 𝑥 o 𝔼: las parejas válidas se vuelven a unir
+    en un solo carácter y las mitades sueltas se eliminan (UTF-8 no puede guardarlas).
+    """
+    fixed = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return fixed.replace("\ufffd", "")
 
 
 def chamfer(A: np.ndarray, B: np.ndarray) -> tuple[float, np.ndarray]:
